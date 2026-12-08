@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import csv
-import ctypes
 import difflib
 import hashlib
 import hmac
@@ -50,6 +49,7 @@ from starlette.staticfiles import StaticFiles
 
 import config as cfg
 import security
+import server as mcp_server_mod
 from tools import jobs as jobs_mod
 from tools import mcp_bridge as mcp_bridge_mod
 
@@ -74,6 +74,8 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 ALLOWED_LOG_FILES = {
     "actions.log",
+    "mcp-http.log",
+    "dashboard.log",
     "server.out.log",
     "server.err.log",
     "watchdog.log",
@@ -99,10 +101,13 @@ _AUDIT_RE = re.compile(r"^\[([^\]]+)\]\s+(\S+)\s+::\s+(.*)$")
 
 # Resource history ring buffer (last 30 samples for sparklines)
 _SYS_HISTORY: deque[dict[str, Any]] = deque(maxlen=30)
-_LAST_CPU_TIMES: tuple[int, int, int] | None = None
+_LAST_CPU_TIMES: tuple[int, int] | None = None
 _LOGIN_FAILS: dict[str, list[float]] = {}
 _SESSION_LAST_SEEN: dict[str, float] = {}
 _PENDING_TOTP_SECRET: str | None = None
+
+MCP_SERVICE_NAME = "gemini-pc-agent-mcp.service"
+PUBLIC_MCP_BASE = os.environ.get("GPA_PUBLIC_MCP_URL", "https://gemini-mcp.broacee.my.id").rstrip("/")
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +129,23 @@ def _load_admin_token() -> str:
     token_name = str(cfg.get("admin.token_file", "admin-token.txt"))
     token_path = BASE_DIR / token_name
     if not token_path.exists():
-        return ""
+        fallback = BASE_DIR / "dashboard-token.txt"
+        if fallback.exists():
+            try:
+                tok = fallback.read_text(encoding="utf-8-sig").strip()
+                if tok:
+                    token_path.write_text(tok + "\n", encoding="utf-8")
+                    os.chmod(token_path, 0o600)
+                    return tok
+            except OSError:
+                pass
+        tok = secrets.token_urlsafe(24)
+        try:
+            token_path.write_text(tok + "\n", encoding="utf-8")
+            os.chmod(token_path, 0o600)
+        except OSError:
+            pass
+        return tok
     try:
         return token_path.read_text(encoding="utf-8-sig").strip()
     except OSError:
@@ -222,44 +243,26 @@ def _require_auth(request: Request, *, mutating: bool = False) -> JSONResponse |
 
 
 # ---------------------------------------------------------------------------
-# System metrics (Win32 ctypes — zero extra dependencies)
+# System metrics (Linux /proc — zero extra dependencies)
 # ---------------------------------------------------------------------------
-
-
-class _FILETIME(ctypes.Structure):
-    _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
-
-
-class _MemStatus(ctypes.Structure):
-    _fields_ = [
-        ("dwLength", ctypes.c_ulong),
-        ("dwMemoryLoad", ctypes.c_ulong),
-        ("ullTotalPhys", ctypes.c_ulonglong),
-        ("ullAvailPhys", ctypes.c_ulonglong),
-        ("ullTotalPageFile", ctypes.c_ulonglong),
-        ("ullAvailPageFile", ctypes.c_ulonglong),
-        ("ullTotalVirtual", ctypes.c_ulonglong),
-        ("ullAvailVirtual", ctypes.c_ulonglong),
-        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-    ]
-
-
-def _ft_to_int(ft: _FILETIME) -> int:
-    return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
 
 
 def _cpu_percent() -> float:
     global _LAST_CPU_TIMES
-    idle, kernel, user = _FILETIME(), _FILETIME(), _FILETIME()
-    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+    try:
+        first = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0]
+        parts = [int(x) for x in first.split()[1:]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+    except Exception:
         return 0.0
-    cur = (_ft_to_int(idle), _ft_to_int(kernel), _ft_to_int(user))
+    cur = (idle, total)
     prev = _LAST_CPU_TIMES
     _LAST_CPU_TIMES = cur
     if prev is None:
         return 0.0
     d_idle = cur[0] - prev[0]
-    d_total = (cur[1] - prev[1]) + (cur[2] - prev[2])
+    d_total = cur[1] - prev[1]
     if d_total <= 0:
         return 0.0
     busy = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
@@ -267,20 +270,29 @@ def _cpu_percent() -> float:
 
 
 def _collect_system_sample() -> dict[str, Any]:
-    mem = _MemStatus()
-    mem.dwLength = ctypes.sizeof(_MemStatus)
-    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
+    mem_total_kb = 0
+    mem_avail_kb = 0
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total_kb = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                mem_avail_kb = int(line.split()[1])
+            if mem_total_kb and mem_avail_kb:
+                break
+    except Exception:
+        pass
 
-    ram_total_gb = round(mem.ullTotalPhys / 1024**3, 2)
-    ram_free_gb = round(mem.ullAvailPhys / 1024**3, 2)
-    ram_used_pct = int(mem.dwMemoryLoad)
+    ram_total_gb = round(mem_total_kb / (1024 * 1024), 2)
+    ram_free_gb = round(mem_avail_kb / (1024 * 1024), 2)
+    ram_used_pct = round(((mem_total_kb - mem_avail_kb) / mem_total_kb) * 100, 1) if mem_total_kb else 0.0
 
     disks: dict[str, dict[str, Any]] = {}
-    for drive in ("C:\\", "D:\\", "E:\\"):
-        if os.path.exists(drive):
+    for label, mount in (("Root /", "/"), ("Home", "/home"), ("Data", "/var")):
+        if os.path.exists(mount):
             try:
-                du = shutil.disk_usage(drive)
-                disks[drive[0]] = {
+                du = shutil.disk_usage(mount)
+                disks[label] = {
                     "total_gb": round(du.total / 1024**3, 1),
                     "free_gb": round(du.free / 1024**3, 1),
                     "used_pct": round((du.used / du.total) * 100, 1) if du.total else 0.0,
@@ -320,16 +332,14 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _probe_url(url: str, timeout: float = 2.5) -> dict[str, Any]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        req = urllib.request.Request(url, headers={"User-Agent": "GeminiPCAgentAdmin/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return {"ok": resp.status == 200, "data": json.loads(resp.read().decode("utf-8"))}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
 
 def _public_base_url() -> str | None:
-    st = _read_json(STATE_FILE)
-    if st.get("url"):
-        return str(st["url"]).rstrip("/")
     if URL_FILE.exists():
         try:
             raw = URL_FILE.read_text(encoding="utf-8-sig").strip()
@@ -339,16 +349,34 @@ def _public_base_url() -> str | None:
                     return f"{parts[0]}//{parts[2]}"
         except OSError:
             pass
-    return None
-
-
-def _autostart_shortcut_path() -> Path:
-    appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Gemini PC Agent.lnk"
+    return PUBLIC_MCP_BASE or None
 
 
 def _autostart_enabled() -> bool:
-    return _autostart_shortcut_path().exists()
+    try:
+        proc = subprocess.run(
+            ["systemctl", "is-enabled", MCP_SERVICE_NAME],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout.strip() == "enabled"
+    except Exception:
+        return False
+
+
+def _mcp_main_pid() -> int | None:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "--value", MCP_SERVICE_NAME],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        pid = int(proc.stdout.strip() or "0")
+        return pid if pid > 0 else None
+    except Exception:
+        return None
 
 
 def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
@@ -357,16 +385,13 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
     hb = _read_json(HEARTBEAT_FILE)
     st = _read_json(STATE_FILE)
     pub_base = _public_base_url()
+    mcp_health = _probe_url(f"http://127.0.0.1:{mcp_port}/health", timeout=2.0)
+    mcp_pid = _mcp_main_pid()
+    if mcp_pid and "watchdog_pid" not in st:
+        st["watchdog_pid"] = mcp_pid
 
-    watchdog_alive = False
-    hb_age_sec: int | None = None
-    if hb.get("alive") and hb.get("timestamp"):
-        try:
-            age = (datetime.now() - datetime.fromisoformat(str(hb["timestamp"]))).total_seconds()
-            hb_age_sec = max(0, int(age))
-            watchdog_alive = hb_age_sec <= 90
-        except ValueError:
-            pass
+    watchdog_alive = bool(mcp_health.get("ok"))
+    hb_age_sec: int | None = 0 if watchdog_alive else None
 
     payload: dict[str, Any] = {
         "now": datetime.now().isoformat(timespec="seconds"),
@@ -376,7 +401,7 @@ def _build_status_payload(*, include_public: bool = False) -> dict[str, Any]:
         "state": st,
         "admin": {"host": ADMIN_HOST, "port": c["admin"]["port"]},
         "public_url": pub_base,
-        "mcp_health": _probe_url(f"http://127.0.0.1:{mcp_port}/health", timeout=2.0),
+        "mcp_health": mcp_health,
         "autostart_enabled": _autostart_enabled(),
         "config_summary": {
             "mode": c["tunnel"]["mode"],
@@ -490,6 +515,14 @@ async def index(_request: Request):
     return FileResponse(WEB_DIR / "index.html")
 
 
+async def favicon(_request: Request):
+    return FileResponse(WEB_DIR / "favicon.ico", media_type="image/x-icon")
+
+
+async def logo_png(_request: Request):
+    return FileResponse(WEB_DIR / "logo.png", media_type="image/png")
+
+
 async def health(_request: Request) -> JSONResponse:
     c = cfg.load()
     return JSONResponse(
@@ -514,7 +547,8 @@ async def api_auth_info(_request: Request) -> JSONResponse:
 
 
 async def api_login(request: Request) -> JSONResponse:
-    client_ip = request.client.host if request.client else "127.0.0.1"
+    fwd = request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = fwd or (request.client.host if request.client else "127.0.0.1")
     now = time.time()
     recent = [t for t in _LOGIN_FAILS.get(client_ip, []) if now - t < 300]
     _LOGIN_FAILS[client_ip] = recent
@@ -543,12 +577,16 @@ async def api_login(request: Request) -> JSONResponse:
     cookie_jwt, csrf_tok, ttl_sec = _issue_session(remember_minutes=remember_minutes)
     _audit("admin_login", f"ip={client_ip} ttl_min={ttl_sec // 60}")
     resp = JSONResponse({"ok": True, "csrf_token": csrf_tok, "ttl_minutes": ttl_sec // 60})
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
     resp.set_cookie(
         SESSION_COOKIE,
         cookie_jwt,
         httponly=True,
-        samesite="strict",
-        secure=False,  # localhost HTTP only
+        samesite="lax",
+        secure=is_https,
         max_age=ttl_sec,
     )
     return resp
@@ -724,9 +762,12 @@ async def api_tools_get(request: Request) -> JSONResponse:
     c = cfg.load()
     overrides = (c.get("security", {}) or {}).get("tool_policy") or {}
     counts = await asyncio.to_thread(_tool_counts_7d)
+    active_tools = set(mcp_server_mod.mcp._tool_manager._tools.keys())
     rows = []
     for meta in security.TOOL_CATALOG:
         name = meta["name"]
+        if name not in active_tools:
+            continue
         rows.append(
             {
                 "name": name,
@@ -1320,13 +1361,13 @@ async def api_commands_rerun(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     command = str(body.get("command", "")).strip()
-    shell = str(body.get("shell", "powershell")).lower()
+    shell = str(body.get("shell", "bash")).lower()
     cwd = body.get("cwd") or None
     if not command:
         return JSONResponse({"error": "command is required"}, status_code=400)
     try:
         meta = jobs_mod.start_background_job(
-            command, shell="cmd" if shell == "cmd" else "powershell", cwd=cwd, label=f"rerun:{command[:45]}"
+            command, shell="sh" if shell == "sh" else "bash", cwd=cwd, label=f"rerun:{command[:45]}"
         )
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -1375,16 +1416,15 @@ async def api_export_obsidian(request: Request) -> JSONResponse:
 
 
 async def api_autostart_get(request: Request) -> JSONResponse:
-    """F-601: Check whether Windows logon autostart shortcut is installed."""
+    """Check whether systemd service autostart is enabled on boot."""
     err = _require_auth(request)
     if err:
         return err
-    p = _autostart_shortcut_path()
-    return JSONResponse({"enabled": p.exists(), "path": str(p)})
+    return JSONResponse({"enabled": _autostart_enabled(), "path": f"systemd:{MCP_SERVICE_NAME}"})
 
 
 async def api_autostart_post(request: Request) -> JSONResponse:
-    """F-601: Enable or disable Windows logon autostart shortcut cleanly."""
+    """Enable or disable systemd service autostart on boot."""
     err = _require_auth(request, mutating=True)
     if err:
         return err
@@ -1393,17 +1433,8 @@ async def api_autostart_post(request: Request) -> JSONResponse:
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
     enabled = bool(body.get("enabled", False))
-    script = str(BASE_DIR / "install-autostart.ps1")
-    flag = "-Install" if enabled else "-Uninstall"
-    proc = await asyncio.to_thread(
-        subprocess.run,
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, flag],
-        cwd=str(BASE_DIR),
-        capture_output=True,
-        text=True,
-        timeout=20,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    cmd = ["systemctl", "enable" if enabled else "disable", MCP_SERVICE_NAME]
+    proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=15)
     actual = _autostart_enabled()
     _audit("admin_autostart", f"requested={enabled} actual={actual} rc={proc.returncode}")
     if proc.returncode != 0 or actual != enabled:
@@ -1411,27 +1442,22 @@ async def api_autostart_post(request: Request) -> JSONResponse:
             {"error": (proc.stderr or proc.stdout or "Failed to update autostart").strip(), "enabled": actual},
             status_code=500,
         )
-    return JSONResponse({"ok": True, "enabled": actual, "path": str(_autostart_shortcut_path())})
+    return JSONResponse({"ok": True, "enabled": actual, "path": f"systemd:{MCP_SERVICE_NAME}"})
 
 
 async def api_apps_open(request: Request) -> JSONResponse:
-    """F-602 helper: Return visible open desktop windows/apps for easy allowlist selection."""
+    """Return running Linux process/app names for easy allowlist selection."""
     err = _require_auth(request)
     if err:
         return err
 
     def _scan():
-        import pygetwindow as gw
-
+        proc = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=5)
         seen: list[str] = []
-        for w in gw.getAllWindows():
-            title = (w.title or "").strip()
-            if not title or len(title) < 2:
-                continue
-            # Extract rightmost app segment after ' - ' when present (e.g. 'Doc - Google Chrome' -> 'Google Chrome')
-            app_label = title.split(" - ")[-1].strip() if " - " in title else title
-            if app_label and app_label not in seen:
-                seen.append(app_label)
+        for line in proc.stdout.splitlines():
+            name = line.strip()
+            if name and name not in seen:
+                seen.append(name)
         return seen[:40]
 
     apps = await asyncio.to_thread(_scan)
@@ -1508,7 +1534,7 @@ async def api_mcp_servers_test(request: Request) -> JSONResponse:
 
 
 async def api_control_emergency(request: Request) -> JSONResponse:
-    """F-208 Emergency Kill: rotate MCP secret token, disable exposure, and stop all processes."""
+    """F-208 Emergency Kill: rotate MCP secret token and stop MCP HTTP server."""
     err = _require_auth(request, mutating=True)
     if err:
         return err
@@ -1523,23 +1549,23 @@ async def api_control_emergency(request: Request) -> JSONResponse:
             {
                 "ok": True,
                 "dry_run": True,
-                "actions": ["rotate secret-token.txt", "tailscale funnel --https=443 off", "start.ps1 -Stop"],
+                "actions": ["rotate secret-token.txt", f"systemctl stop {MCP_SERVICE_NAME}"],
             }
         )
 
-    ps_cmd = (
-        f"& '{BASE_DIR / 'new-token.ps1'}' -Force | Out-Null; "
-        f"& '{BASE_DIR / 'start.ps1'}' -Stop | Out-Null"
-    )
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-        cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-    )
+    new_tok = secrets.token_urlsafe(24)
+    tok_path = BASE_DIR / "secret-token.txt"
+    tok_path.write_text(new_tok + "\n", encoding="utf-8")
+    try:
+        os.chmod(tok_path, 0o600)
+    except OSError:
+        pass
+    URL_FILE.unlink(missing_ok=True)
+    await asyncio.to_thread(subprocess.run, ["systemctl", "stop", MCP_SERVICE_NAME], capture_output=True, text=True, timeout=15)
     return JSONResponse(
         {
             "ok": True,
-            "message": "EMERGENCY KILL triggered: MCP token rotated, tunnel disabled, server & dashboard stopping.",
+            "message": "EMERGENCY KILL executed: MCP token rotated and MCP server stopped.",
         }
     )
 
@@ -1553,24 +1579,16 @@ async def api_control(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_action"}, status_code=400)
 
     _audit("admin_control", f"action={action}")
-    ps_script = str(BASE_DIR / "start.ps1")
-
-    if action == "stop":
-        # Detached stop so HTTP response returns cleanly before admin exits.
-        subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script, "-Stop"],
-            cwd=str(BASE_DIR),
-            creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        )
-        return JSONResponse({"ok": True, "action": "stop", "message": "Stopping agent & dashboard..."})
-
-    # Both start and restart run start.ps1 detached (it stops old processes and starts fresh from config.json).
-    subprocess.Popen(
-        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps_script],
-        cwd=str(BASE_DIR),
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        ["systemctl", action, MCP_SERVICE_NAME],
+        capture_output=True,
+        text=True,
+        timeout=20,
     )
-    return JSONResponse({"ok": True, "action": action, "message": f"Triggered {action} via start.ps1..."})
+    if proc.returncode != 0:
+        return JSONResponse({"ok": False, "error": (proc.stderr or proc.stdout or f"systemctl {action} failed").strip()}, status_code=500)
+    return JSONResponse({"ok": True, "action": action, "message": f"MCP server {action}ed via systemd."})
 
 
 async def api_events(request: Request):
@@ -1641,7 +1659,10 @@ def build_app():
     WEB_DIR.mkdir(parents=True, exist_ok=True)
     routes = [
         Route("/", index, methods=["GET"]),
+        Route("/favicon.ico", favicon, methods=["GET"]),
+        Route("/logo.png", logo_png, methods=["GET"]),
         Route("/health", health, methods=["GET"]),
+        Route("/api/health", health, methods=["GET"]),
         Route("/api/auth/info", api_auth_info, methods=["GET"]),
         Route("/api/login", api_login, methods=["POST"]),
         Route("/api/logout", api_logout, methods=["POST"]),

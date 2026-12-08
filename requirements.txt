@@ -1,24 +1,15 @@
-# Gemini PC Agent - dependencies
+# Gemini PC Agent — Linux port dependencies
 #
-# IMPORTANT: install these into the project venv, not into the system Python:
+# Install into a project venv:
+#   python3 -m venv .venv
+#   ./.venv/bin/python -m pip install -r requirements.txt
 #
-#   python -m venv .venv
-#   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-#
-# Reason: `mcp` 2.x renamed FastMCP -> MCPServer and broke the API this
-# server is written against. The system Python on this machine had `mcp`
-# upgraded to 2.3.0 by another tool, which killed the agent. The venv pins
-# the version so system-wide pip upgrades cannot affect it.
+# `mcp` is pinned to 1.x: mcp 2.x renamed FastMCP -> MCPServer and breaks the
+# API this server is written against.
 
-mcp==1.30.0
-uvicorn==0.55.0
-starlette==1.10.0
-sse-starlette==3.7.1
-PyJWT==2.15.1
-cryptography==50.0.2
-pyautogui==0.9.54
-PyGetWindow==0.0.9
-pyperclip==1.11.0
-pillow==13.0.0
-playwright==1.65.3
-pywin32==312
+mcp>=1.9,<2
+uvicorn>=0.30,<1
+starlette>=0.37,<1
+sse-starlette>=2,<4
+pillow>=10,<13
+playwright>=1.45,<2

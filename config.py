@@ -52,21 +52,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "tool_policy": {},
         "path_allowlist": [],
         "path_denylist": [
-            "C:\\Windows\\System32",
-            "C:\\Program Files",
-            "C:\\Program Files (x86)",
+            "/etc/shadow",
+            "/etc/sudoers",
+            "/root/.ssh",
             ".git",
             ".ssh",
             "secret-token.txt",
             "admin-token.txt",
             "admin-totp.txt",
-            "WSA-Data",
         ],
         "command_denylist_regex": [
-            "(?i)\\bdiskpart\\b",
-            "(?i)\\bcipher\\s+/w",
-            "(?i)\\bformat\\s+[a-z]:",
-            "(?i)Remove-Item\\b.*-Recurse\\b.*[a-z]:\\\\($|\\s|[\"'])",
+            "(?i)\\bmkfs(\\.\\w+)?\\b",
+            "(?i)\\bdd\\b.*\\bof=/dev/(sd|nvme|hd)",
+            "(?i)\\b(shred|wipefs)\\b",
+            "(?i)\\brm\\s+-[a-z]*r[a-z]*f?\\s+/\\s*$",
+            "(?i)>\\s*/dev/(sd|nvme|hd)",
         ],
         "rate_limit": {
             "per_minute": 60,
@@ -94,7 +94,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "obsidian_export_dir": "",
         "tool_cache": True,
         "notifications": {
-            "provider": "windows",  # none | ntfy | windows | telegram
+            "provider": "none",  # none | ntfy
             "topic": "",
         },
     },

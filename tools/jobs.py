@@ -19,7 +19,6 @@ import security
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOGS_DIR = BASE_DIR / "logs"
 JOBS_FILE = LOGS_DIR / "jobs.json"
-CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _jobs_lock = threading.RLock()
 _running_procs: dict[str, subprocess.Popen] = {}
@@ -69,7 +68,7 @@ def _watch_job(job_id: str, proc: subprocess.Popen, log_fh) -> None:
 def start_background_job(
     command: str,
     *,
-    shell: Literal["powershell", "cmd"] = "powershell",
+    shell: Literal["bash", "sh"] = "bash",
     cwd: str | None = None,
     label: str = "",
 ) -> dict[str, Any]:
@@ -86,18 +85,7 @@ def start_background_job(
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     log_path = LOGS_DIR / f"{job_id}.log"
 
-    if shell == "cmd":
-        argv = ["cmd", "/d", "/c", command]
-    else:
-        argv = [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command,
-        ]
+    argv = [shell, "-c", command]
 
     log_fh = log_path.open("w", encoding="utf-8", errors="replace")
     proc = subprocess.Popen(
@@ -105,7 +93,7 @@ def start_background_job(
         cwd=workdir,
         stdout=log_fh,
         stderr=subprocess.STDOUT,
-        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        start_new_session=True,
     )
 
     meta = {
@@ -164,12 +152,13 @@ def stop_background_job(job_id: str) -> tuple[bool, str]:
 
     pid = item.get("pid")
     if pid:
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            capture_output=True,
-            text=True,
-            creationflags=CREATE_NO_WINDOW,
-        )
+        try:
+            os.killpg(int(pid), 9)
+        except (ProcessLookupError, PermissionError):
+            try:
+                os.kill(int(pid), 9)
+            except (ProcessLookupError, PermissionError):
+                pass
     _update_job(job_id, status="stopped", finished_at=datetime.now().isoformat(timespec="seconds"))
     security.audit_log("stop_job", f"id={job_id} pid={pid}")
     return True, f"Stopped job {job_id} (pid={pid})"
@@ -179,7 +168,7 @@ def register(mcp) -> None:
     @mcp.tool(annotations=RW, structured_output=False)
     def start_job(
         command: str,
-        shell: Literal["powershell", "cmd"] = "powershell",
+        shell: Literal["bash", "sh"] = "bash",
         cwd: str | None = None,
         label: str = "",
     ) -> str:

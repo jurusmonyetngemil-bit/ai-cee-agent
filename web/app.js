@@ -252,7 +252,7 @@
     $("statMcp").className = "card-val " + (mcpOk ? "ok-txt" : "err-txt");
     const vis = mcpData.tools_visible != null ? `${mcpData.tools_visible}/${mcpData.tools}` : (mcpData.tools ?? "—");
     $("statMcpMeta").textContent = `Port ${data.config_summary.server_port} · Active ${vis} · mcp ${mcpData.mcp_version ?? "—"}`;
-    if ($("statMcpToolsPill")) $("statMcpToolsPill").textContent = `${mcpData.tools ?? 54} Tools`;
+    if ($("statMcpToolsPill")) $("statMcpToolsPill").textContent = `${mcpData.tools ?? 30} Tools`;
 
     $("statWatchdog").textContent = data.watchdog_alive ? "Active" : "Stale";
     $("statWatchdog").className = "card-val " + (data.watchdog_alive ? "ok-txt" : "err-txt");
@@ -271,7 +271,7 @@
 
     if (typeof data.autostart_enabled === "boolean") {
       $("autostartToggle").checked = data.autostart_enabled;
-      $("autostartLabel").textContent = `Windows Autostart: ${data.autostart_enabled ? "ON" : "OFF"}`;
+      $("autostartLabel").textContent = `Linux Autostart: ${data.autostart_enabled ? "ON" : "OFF"}`;
       if ($("statAutoPill")) $("statAutoPill").textContent = data.autostart_enabled ? "Auto ON" : "Auto OFF";
     }
   }
@@ -1321,8 +1321,8 @@
         ev.target.checked = !enabled;
         showToast(`Autostart failed: ${d.error || r.status}`);
       } else {
-        $("autostartLabel").textContent = `Windows Autostart: ${d.enabled ? "ON" : "OFF"}`;
-        showToast(`Windows Autostart: ${d.enabled ? "ENABLED" : "DISABLED"}`);
+        $("autostartLabel").textContent = `Linux Autostart: ${d.enabled ? "ON" : "OFF"}`;
+        showToast(`Linux Autostart: ${d.enabled ? "ENABLED" : "DISABLED"}`);
       }
     } catch {
       ev.target.checked = !enabled;

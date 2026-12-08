@@ -28,6 +28,11 @@ templates.json
 secret-token.txt
 admin-token.txt
 admin-totp.txt
+dashboard-token.txt
+.dashboard-secret
 
 # Local design source files
 *.figcraft
+
+# Local Command Code data
+.commandcode/

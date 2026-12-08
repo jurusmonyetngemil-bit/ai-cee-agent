@@ -47,6 +47,9 @@ HARD_PROTECTED_FILENAMES = {
     "secret-token.txt",
     "admin-token.txt",
     "admin-totp.txt",
+    "dashboard-token.txt",
+    ".dashboard-secret",
+    "public-url.txt",
 }
 
 # Canonical catalog of the 23 built-in MCP tools (for Dashboard Tools tab & presets).
@@ -254,7 +257,7 @@ _ALWAYS_OK_META_TOOLS = {
     "clipboard_history",
 }
 
-_DRIVE_PATH_RE = re.compile(r"""[A-Za-z]:[\\/][^\s"'`|;&<>]+""")
+_ABS_PATH_RE = re.compile(r"""(?<![\w.])(/(?:[\w.\-]+/)*[\w.\-]+)""")
 
 
 def get_access_scope(config_data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -296,13 +299,7 @@ def app_is_allowed(candidate: str, allowed_apps: list[str]) -> bool:
 
 
 def _active_window_title() -> str:
-    try:
-        import pygetwindow as gw
-
-        win = gw.getActiveWindow()
-        return (win.title or "") if win else ""
-    except Exception:
-        return ""
+    return ""
 
 
 def _path_in_projects(raw_path: str, allowed_projects: list[str]) -> bool:
@@ -314,16 +311,16 @@ def _path_in_projects(raw_path: str, allowed_projects: list[str]) -> bool:
 
 def _command_stays_in_projects(command: str, allowed_projects: list[str]) -> tuple[bool, str]:
     """Prevent obvious path escape in shell commands when restricted to project folders."""
-    # Check explicit absolute Windows drive paths referenced in the command
-    for match in _DRIVE_PATH_RE.findall(command):
+    # Check explicit absolute POSIX paths referenced in the command
+    for match in _ABS_PATH_RE.findall(command):
         cleaned = match.rstrip(".,;:)]}")
         if not _path_in_projects(cleaned, allowed_projects):
             return False, f"ERROR: Command references path outside allowed_projects: {cleaned}"
     # Block parent directory traversal escapes and home/env-root escapes
-    if re.search(r"(^|[\s\"'\\/;])(\.\.[\\/]){1,}", command) or re.search(r"(?i)\b(cd|sl|set-location|pushd)\s+\.\.", command):
+    if re.search(r"(^|[\s\"'/;])(\.\./){1,}", command) or re.search(r"(?i)\b(cd|pushd)\s+\.\.", command):
         return False, "ERROR: Parent directory traversal ('..') is blocked in project scope mode."
-    if re.search(r"(?i)(\$home|\$env:userprofile|%userprofile%)", command):
-        return False, "ERROR: Home directory variables are blocked in project scope mode."
+    if re.search(r"(?i)(\$home|\$\{home\}|~)", command):
+        return False, "ERROR: Home directory shortcuts are blocked in project scope mode."
     return True, ""
 
 
@@ -582,7 +579,7 @@ def sanitize_output(text: str) -> str:
                 val = fp.read_text(encoding="utf-8-sig").strip()
                 if len(val) >= 8:
                     secrets_to_mask.append(val)
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 pass
     cleaned = text
     for sec_val in secrets_to_mask:

@@ -149,8 +149,10 @@ html:not([data-theme="dark"]) .theme-switch .ts-sun {
   gap: 10px;
 }
 .brand-sparkle {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
   color: var(--accent-indigo);
   display: inline-flex;
   align-items: center;
@@ -158,6 +160,7 @@ html:not([data-theme="dark"]) .theme-switch .ts-sun {
   flex-shrink: 0;
 }
 .brand-sparkle svg { width: 20px; height: 20px; }
+.brand-sparkle img, .login-emblem img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: inherit; }
 .login-page-title { font-weight: 700; font-size: 0.96rem; color: var(--text); }
 .login-host-pill {
   display: inline-flex;
@@ -213,6 +216,7 @@ html:not([data-theme="dark"]) .theme-switch .ts-sun {
   width: 42px;
   height: 42px;
   border-radius: 12px;
+  overflow: hidden;
   background: var(--accent-blue-bg);
   color: var(--accent-indigo);
   display: inline-flex;
