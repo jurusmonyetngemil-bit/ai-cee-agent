@@ -2,12 +2,12 @@
   <img src="web/logo.png" alt="AI-cee Agent Logo" width="120" />
 </p>
 
-<h1 align="center">AI-cee Agent (MCP Remote)</h1>
+<h1 align="center">AI-cee Agent (Cross-Platform Claude Gemini MCP Agent)</h1>
 
 <p align="center">
-  <strong>Cross-Platform MCP Server + Offline-First Web Admin Dashboard</strong><br/>
+  <strong>Self-Hosted Remote MCP Server (Model Context Protocol), AI Agent &amp; Offline-First Web Admin Dashboard</strong><br/>
   Mendukung <b>Linux Server</b> · <b>Linux Desktop OS</b> · <b>macOS</b> · <b>Windows</b> · <b>OpenBSD</b><br/>
-  Kompatibel dengan <b>Claude</b> (Desktop & Code) · <b>Gemini</b> (Web & CLI) · <b>Command Code</b> · <b>Cursor</b> · <b>Windsurf</b> · <b>OpenCode</b> & klien MCP lainnya.
+  Kompatibel dengan <b>Claude Code</b> · <b>Claude Desktop</b> · <b>Gemini CLI</b> · <b>Gemini Web</b> · <b>Cursor</b> · <b>Windsurf</b> · <b>Command Code</b> · <b>OpenCode</b> &amp; klien MCP lainnya.
 </p>
 
 ---
@@ -29,7 +29,7 @@
 
 ## Gambaran Umum & Arsitektur
 
-**AI-cee Agent (MCP Remote)** adalah server **Model Context Protocol (MCP)** ringan lintas sistem operasi lengkap dengan **Web Admin Dashboard** lokal/remote. Agent ini memungkinkan AI assistant seperti **Claude, Gemini, Command Code, Cursor, Windsurf, maupun klien MCP lain** untuk mengontrol mesin Anda secara aman: menjalankan perintah shell, mengelola file & Git, menjalankan background job, otomasi browser headless (Playwright), dan menjembatani server MCP eksternal — semuanya dilindungi guardrail keamanan berlapis.
+**AI-cee Agent (Cross-Platform Claude Gemini MCP Agent)** adalah server **Model Context Protocol (MCP)** ringan lintas sistem operasi lengkap dengan **Web Admin Dashboard** lokal/remote. Agent ini memungkinkan AI assistant seperti **Claude, Gemini, Command Code, Cursor, Windsurf, maupun klien MCP lain** untuk mengontrol mesin Anda secara aman: menjalankan perintah shell, mengelola file & Git, menjalankan background job, otomasi browser headless (Playwright), dan menjembatani server MCP eksternal — semuanya dilindungi guardrail keamanan berlapis.
 
 ```text
 Claude / Gemini / Cursor / MCP Client          Browser Anda (Admin)
