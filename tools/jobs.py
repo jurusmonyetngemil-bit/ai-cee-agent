@@ -65,10 +65,31 @@ def _watch_job(job_id: str, proc: subprocess.Popen, log_fh) -> None:
         _save_jobs(items)
 
 
+def _resolve_job_shell(shell: str, command: str) -> list[str]:
+    import shutil
+    import sys
+
+    if shell == "powershell":
+        exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        return [exe, "-NoProfile", "-Command", command]
+    if shell == "cmd":
+        return ["cmd.exe", "/c", command]
+    if shell == "auto" or (shell == "bash" and not shutil.which("bash")):
+        if os.name == "nt":
+            exe = shutil.which("pwsh") or shutil.which("powershell")
+            return [exe, "-NoProfile", "-Command", command] if exe else ["cmd.exe", "/c", command]
+        if sys.platform == "darwin":
+            return [shutil.which("zsh") or shutil.which("bash") or "/bin/sh", "-c", command]
+        if sys.platform.startswith("openbsd"):
+            return [shutil.which("ksh") or shutil.which("bash") or "/bin/sh", "-c", command]
+        return [shutil.which("bash") or "/bin/sh", "-c", command]
+    return [shell, "-c", command]
+
+
 def start_background_job(
     command: str,
     *,
-    shell: Literal["bash", "sh"] = "bash",
+    shell: Literal["auto", "bash", "sh", "zsh", "ksh", "powershell", "cmd"] = "auto",
     cwd: str | None = None,
     label: str = "",
 ) -> dict[str, Any]:
@@ -85,16 +106,19 @@ def start_background_job(
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     log_path = LOGS_DIR / f"{job_id}.log"
 
-    argv = [shell, "-c", command]
+    argv = _resolve_job_shell(shell, command)
 
     log_fh = log_path.open("w", encoding="utf-8", errors="replace")
-    proc = subprocess.Popen(
-        argv,
-        cwd=workdir,
-        stdout=log_fh,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
+    popen_kwargs: dict[str, Any] = {
+        "cwd": workdir,
+        "stdout": log_fh,
+        "stderr": subprocess.STDOUT,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(argv, **popen_kwargs)
 
     meta = {
         "id": job_id,
@@ -152,13 +176,16 @@ def stop_background_job(job_id: str) -> tuple[bool, str]:
 
     pid = item.get("pid")
     if pid:
-        try:
-            os.killpg(int(pid), 9)
-        except (ProcessLookupError, PermissionError):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(int(pid)), "/T", "/F"], capture_output=True)
+        else:
             try:
-                os.kill(int(pid), 9)
-            except (ProcessLookupError, PermissionError):
-                pass
+                os.killpg(int(pid), 9)
+            except (ProcessLookupError, PermissionError, AttributeError):
+                try:
+                    os.kill(int(pid), 9)
+                except (ProcessLookupError, PermissionError):
+                    pass
     _update_job(job_id, status="stopped", finished_at=datetime.now().isoformat(timespec="seconds"))
     security.audit_log("stop_job", f"id={job_id} pid={pid}")
     return True, f"Stopped job {job_id} (pid={pid})"
@@ -168,7 +195,7 @@ def register(mcp) -> None:
     @mcp.tool(annotations=RW, structured_output=False)
     def start_job(
         command: str,
-        shell: Literal["bash", "sh"] = "bash",
+        shell: Literal["auto", "bash", "sh", "zsh", "ksh", "powershell", "cmd"] = "auto",
         cwd: str | None = None,
         label: str = "",
     ) -> str:

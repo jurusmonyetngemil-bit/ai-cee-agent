@@ -1,133 +1,454 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="Gemini PC Agent Banner" width="100%" />
+  <img src="web/logo.png" alt="AI-cee Agent Logo" width="120" />
 </p>
 
-# Gemini Web → PC Agent (Windows)
-
-An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) safely control your Windows PC: run shell commands, edit files, inspect Windows UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
-
-```
-Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
-        │  HTTPS + Shared Secret                       │  http://127.0.0.1:8768
-        ▼                                              ▼
-Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
-        │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP)
-        ▼                                              │
-WindowsPCAgent (server.py — 54+ MCP tools) ◄── config.json ──► watchdog.py
-        │                                                       (auto-restart + scheduler)
-        ▼
-Windows 10/11 Desktop Session + External MCP Hub (mcp_servers.json)
-```
-
----
-
-## Key Features
-
-- **54 Built-in MCP Tools + 3 Resources + 2 Prompts**:
-  - **Shell & Background Jobs**: `run_command` (PowerShell/cmd), `start_job`, `get_job_output`, `list_jobs`, `stop_job`
-  - **Files & Images**: `read_file` (line ranges + mtime cache), `edit_file` (partial patch), `write_file`, `read_image`, `list_directory`, `search_files`, `delete_path`, `move_path`
-  - **Screen & Windows UI Automation**: `take_screenshot` (multi-monitor, region, window, coordinate grid overlay, JPEG/resize), `get_screen_info`, `inspect_ui`, `click_element`
-  - **Mouse, Keyboard & Window Control**: `mouse_*`, `type_text`, `press_key`, `clipboard`, `clipboard_history`, `clipboard_image`, `list_windows`, `focus_window`, `close_window`, `wait_for_window`, `sleep_seconds`, `resize_move_window`, `set_window_state`
-  - **Browser Automation (Playwright)**: `browser_open`, `browser_click`, `browser_type`, `browser_read`, `browser_screenshot`, `browser_close`
-  - **Git & System Power**: `git_status`, `git_diff`, `git_branch`, `git_commit`, `get_system_info`, `list_processes`, `kill_process`, `open_application`, `prevent_sleep`, `get_battery_info`, `set_volume`, `lock_screen`
-  - **Productivity**: `notify_user` (Windows Toast / ntfy), `memory_read`, `memory_write`
-  - **MCP Resources**: `pc://system/summary`, `pc://memory`, `pc://logs/recent`
-  - **MCP Prompts**: `daily_health_check`, `safe_workspace_cleanup`
-- **Multi-App External MCP Hub**: Connect other MCP servers (`stdio`, `http`, or `sse` — e.g., Obsidian, Notion, Blender, SQLite) from the Dashboard and expose them through the same Gemini endpoint (`<server_id>__<tool>`).
-- **Granular Security & Control**:
-  - **Access Scope Modes**: `Full Access`, `Project Folders Only`, `Apps Only`, or `Project + Apps` (hot-reload).
-  - **Per-Tool Policies**: `allow` / `ask` / `deny` (denied tools are dynamically hidden from `list_tools`).
-  - **Live Approval Queue**: Tools set to `ask` pause and show an impact card in the Dashboard for 1-click Approve/Deny.
-  - **Undo Stack + Diff Viewer**: Automatic snapshots before `write_file`/`edit_file`/`delete_path`/`move_path` with 1-click restore.
-  - **Hardening**: Separate MCP & Admin tokens, constant-time verification, CSRF protection, optional TOTP 2FA, sliding-window rate limiter, command regex denylist, stdout secret redaction, and **Emergency Kill**.
-- **Offline-First Local Admin Dashboard (`http://127.0.0.1:8768`)**: Zero npm/CDN dependencies, **Dark & Light theme toggle**, **5-language switcher** (`English`, `Bahasa Indonesia`, `中文`, `日本語`, `Español`), configurable persistent login duration (`2h`–`30d`), SSE live status & audit log stream, CPU/RAM/Disk sparklines, Windows Autostart ON/OFF toggle, screenshot gallery, prompt library, persistent `memory.md` editor, and local scheduled tasks.
-
----
-
-## Dashboard Preview
+<h1 align="center">AI-cee Agent (MCP Remote)</h1>
 
 <p align="center">
-  <img src="docs/gemini-pc-agent-dashboard-light.jpg" alt="Gemini PC Agent Local Admin Dashboard (Light Mode)" width="100%" />
+  <strong>Cross-Platform MCP Server + Offline-First Web Admin Dashboard</strong><br/>
+  Mendukung <b>Linux Server</b> · <b>Linux Desktop OS</b> · <b>macOS</b> · <b>Windows</b> · <b>OpenBSD</b><br/>
+  Kompatibel dengan <b>Claude</b> (Desktop & Code) · <b>Gemini</b> (Web & CLI) · <b>Command Code</b> · <b>Cursor</b> · <b>Windsurf</b> · <b>OpenCode</b> & klien MCP lainnya.
 </p>
 
 ---
 
-## Quick Start (Windows 10/11)
+## Tampilan Antarmuka Desktop (Admin Dashboard)
 
-### Prerequisites
-- **Windows 10/11** (interactive logged-in desktop session required for GUI tools)
-- **Python 3.11 – 3.14**
-- **Tailscale** (recommended — gives a free, permanent `https://<your-host>.ts.net` URL) or **cloudflared** (temporary URL)
+<p align="center">
+  <img src="docs/ai-cee-dashboard.png" alt="AI-cee Agent Desktop Admin Dashboard" width="100%" />
+</p>
 
-### 1. Tailscale One-Time Setup (Recommended for Permanent URL)
-If you want a permanent HTTPS URL that never changes across restarts:
-1. **Install & Sign In**: Download Tailscale for Windows from https://tailscale.com/download/windows and sign in from the system tray icon.
-2. **Enable MagicDNS & HTTPS Certificates**: Open the [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns), ensure **MagicDNS** is **ON**, then scroll down and click **Enable HTTPS**.
-3. **Enable Funnel (one-time)**: Run once in PowerShell:
-   ```powershell
-   tailscale funnel --bg 8767
-   ```
-   If Funnel is not enabled on your tailnet yet, Tailscale will print an approval link — open it in your browser and click **Enable Funnel**.
-   > Want private tailnet-only access instead of public Funnel? Switch `tunnel.expose` to `"private"` in the Dashboard **Settings** tab (uses `tailscale serve`).
-
-### 2. Download & Run Setup
-```powershell
-git clone https://github.com/AmajinXLab/gemini-pc-agent.git
-cd gemini-pc-agent
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-```
-`setup.ps1` automatically creates an isolated `.venv` (pinning `mcp==1.30.0`), installs all dependencies, copies `config.example.json` → `config.json`, and generates `secret-token.txt` & `admin-token.txt` with user-only ACLs.
-
-### 3. Start the Agent
-```powershell
-powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode tailscale
-```
-Other modes:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode cloudflare  # temporary trycloudflare URL
-powershell -ExecutionPolicy Bypass -File .\start.ps1 -Mode none        # local only (127.0.0.1:8767)
-```
-Your full MCP URL (`https://<your-host>.ts.net/<TOKEN>/mcp`) is saved to `public-url.txt` and copied to your clipboard automatically.
-
-### 4. Open Local Admin Dashboard
-Open **`http://127.0.0.1:8768`** in your browser and log in with the token in `admin-token.txt`.
-From here you can toggle **Windows Autostart (ON/OFF)**, set **Access Scope** (`Full` / `Project Folders` / `Apps Only` / `Project + Apps`), configure tool policies, approve `ask` requests, connect external MCP apps, and monitor live logs.
-
-### 5. Connect to Gemini Web
-1. Open `gemini.google.com` → **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
-2. Paste your MCP URL: `https://<your-host>.ts.net/<TOKEN>/mcp`
-3. Approve the connection — Gemini can now see and invoke your enabled PC tools.
+<details>
+<summary>Lihat tampilan halaman Login Admin</summary>
+<p align="center">
+  <img src="docs/ai-cee-login.png" alt="AI-cee Agent Admin Login" width="85%" />
+</p>
+</details>
 
 ---
 
-## Useful Commands
+## Gambaran Umum & Arsitektur
 
-| Command | Description |
-|---|---|
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1` | Start / restart agent using `config.json` |
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Status` | Check Watchdog, MCP, Admin & Public health |
-| `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Stop` | Stop MCP server, Admin Dashboard, Watchdog & tunnel |
-| `powershell -ExecutionPolicy Bypass -File .\new-token.ps1 -Force` | Rotate MCP `secret-token.txt` |
-| `powershell -ExecutionPolicy Bypass -File .\new-token.ps1 -Admin -Force` | Rotate Dashboard `admin-token.txt` |
-| `powershell -ExecutionPolicy Bypass -File .\install-shortcuts.ps1` | Create Desktop & Start Menu shortcuts |
+**AI-cee Agent (MCP Remote)** adalah server **Model Context Protocol (MCP)** ringan lintas sistem operasi lengkap dengan **Web Admin Dashboard** lokal/remote. Agent ini memungkinkan AI assistant seperti **Claude, Gemini, Command Code, Cursor, Windsurf, maupun klien MCP lain** untuk mengontrol mesin Anda secara aman: menjalankan perintah shell, mengelola file & Git, menjalankan background job, otomasi browser headless (Playwright), dan menjembatani server MCP eksternal — semuanya dilindungi guardrail keamanan berlapis.
 
-## Verification Tests
-
-```powershell
-.\.venv\Scripts\python.exe .\tests\test_auth.py https://<your-host>.ts.net (Get-Content .\secret-token.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\tests\test_tools.py (Get-Content .\public-url.txt -Raw).Trim()
-.\.venv\Scripts\python.exe .\tests\test_guardrails.py
-.\.venv\Scripts\python.exe .\tests\test_phase3.py
-.\.venv\Scripts\python.exe .\tests\test_phase4.py
-.\.venv\Scripts\python.exe .\tests\test_phase5.py
-.\.venv\Scripts\python.exe .\tests\test_phase6a.py
-.\.venv\Scripts\python.exe .\tests\test_phase6b.py
+```text
+Claude / Gemini / Cursor / MCP Client          Browser Anda (Admin)
+        │  stdio atau HTTPS + Secret Token             │  http://127.0.0.1:8768
+        ▼                                              ▼
+Cloudflare Tunnel / Tailscale / Local          Web Admin Dashboard (admin.py)
+        │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP 2FA)
+        ▼                                              │
+AI-cee Agent MCP Server (server.py) ◄── config.json ───┘
+  • 30 Built-in MCP Tools + Resources + Prompts
+  • Dual Transport: HTTP/SSE (/mcp, /sse) & stdio (--stdio)
+        │
+        ▼
+Linux Server / Linux OS / macOS / Windows / OpenBSD + External MCP Hub (mcp_servers.json)
 ```
 
-## Security Notice
+---
 
-Read [SECURITY.md](SECURITY.md) before exposing your endpoint. Never commit `secret-token.txt`, `admin-token.txt`, `admin-totp.txt`, `public-url.txt`, or `config.json`.
+## Dukungan Sistem Operasi
 
-## License
+| Sistem Operasi | Shell Default (`auto`) | Metrik Sistem | Proses & Job | Browser Playwright |
+|---|---|---|---|---|
+| **Linux Server (VPS / Headless)** | `bash` / `sh` | `/proc` (native) | `ps` / `killpg` | Chromium headless |
+| **Linux Desktop OS** (Ubuntu, Debian, Fedora, Arch) | `bash` / `sh` | `/proc` (native) | `ps` / `killpg` + `xdg-open` | Chromium headless |
+| **macOS** (Apple Silicon & Intel) | `zsh` / `bash` / `sh` | `sysctl` + `psutil` | `ps` / `killpg` + `open` | Chromium headless |
+| **Windows 10 / 11** | `pwsh` / `powershell` / `cmd` | Win32 API (`GlobalMemoryStatusEx`) | `tasklist` / `taskkill` + `startfile` | Chromium headless |
+| **OpenBSD** | `ksh` / `bash` / `sh` | `sysctl` (`hw.physmem`, `hw.usermem`) | `ps -axo` / `killpg` | Opsional (tanpa Playwright tetap berjalan penuh) |
 
-MIT — see [LICENSE](LICENSE).
+---
+
+## Fitur Utama
+
+- **30 Built-in MCP Tools** + MCP Resources (`pc://system/summary`, `pc://memory`, `pc://logs/recent`) + MCP Prompts (`daily_health_check`, `safe_workspace_cleanup`).
+- **Dual Transport**:
+  - **Mode HTTP / Streamable HTTP & SSE** (`server.py 8767 127.0.0.1`) untuk koneksi jarak jauh (Gemini Web, Claude Code HTTP, remote MCP).
+  - **Mode `stdio`** (`server.py --stdio`) untuk koneksi lokal (Claude Desktop, Claude Code, Gemini CLI, Command Code, Cursor, Windsurf).
+- **Web Admin Dashboard (`admin.py`, port `8768`)**:
+  - Offline-first (tanpa npm/CDN), tema **Light & Dark**, **5 bahasa** (`EN`, `ID`, `ZH`, `JA`, `ES`).
+  - Live SSE monitor: CPU, RAM, Disk Storage, Watchdog, dan Live Audit Stream.
+  - **Live Approval Queue**: tool dengan policy `ask` akan dijeda hingga Anda klik **Approve/Deny** di Dashboard.
+  - **Undo Stack + Diff Viewer**: snapshot otomatis sebelum `write_file`/`edit_file`/`delete_path`/`move_path`.
+  - **External MCP Hub**: gabungkan server MCP lain (`stdio`, `http`, `sse`) dalam satu endpoint.
+  - **Keamanan**: token terpisah (`secret-token.txt` & `admin-token.txt`), CSRF protection, **TOTP 2FA**, Access Scope (`full`/`project`/`app`/`combined`), Per-Tool Policy (`allow`/`ask`/`deny`), Path & Command Denylist, Rate Limiter, dan **Emergency Kill**.
+
+---
+
+## Tatacara Instalasi Lengkap per Sistem Operasi
+
+> **Penting:** Paket `mcp` di-pin ke versi `1.x` (`mcp>=1.9,<2`) sesuai `requirements.txt`. Gunakan selalu virtual environment (`.venv`).
+
+### 1. Linux Server (VPS) & Linux Desktop OS (Ubuntu / Debian / Fedora / Arch)
+
+```bash
+# 1. Install prasyarat (contoh Ubuntu/Debian)
+sudo apt update && sudo apt install -y git python3 python3-venv python3-pip
+
+# 2. Clone repository
+git clone https://github.com/jurusmonyetngemil-bit/ai-cee-agent.git
+cd ai-cee-agent
+
+# 3. Buat virtual environment & install dependensi
+python3 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install -r requirements.txt
+
+# 4. (Opsional) Install Chromium untuk tool browser_*
+./.venv/bin/python -m playwright install --with-deps chromium
+
+# 5. Salin konfigurasi awal
+cp config.example.json config.json
+```
+
+**Menjalankan otomatis dengan `systemd` (direkomendasikan untuk Linux Server):**
+
+Buat `/etc/systemd/system/ai-cee-mcp.service`:
+```ini
+[Unit]
+Description=AI-cee Agent MCP Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/ai-cee-agent
+ExecStart=/path/to/ai-cee-agent/.venv/bin/python /path/to/ai-cee-agent/server.py 8767 127.0.0.1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Buat `/etc/systemd/system/ai-cee-dashboard.service`:
+```ini
+[Unit]
+Description=AI-cee Agent Admin Dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/ai-cee-agent
+Environment="GPA_PUBLIC_MCP_URL=https://mcp.domainanda.com"
+ExecStart=/path/to/ai-cee-agent/.venv/bin/python /path/to/ai-cee-agent/admin.py 8768
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Aktifkan service:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now ai-cee-mcp.service ai-cee-dashboard.service
+sudo systemctl status ai-cee-mcp.service ai-cee-dashboard.service
+```
+
+---
+
+### 2. macOS (Apple Silicon & Intel)
+
+```bash
+# 1. Install Python 3.11+ & Git via Homebrew (jika belum ada)
+brew install python@3.12 git
+
+# 2. Clone repository
+git clone https://github.com/jurusmonyetngemil-bit/ai-cee-agent.git
+cd ai-cee-agent
+
+# 3. Buat venv & install dependensi (+ psutil untuk metrik CPU/RAM akurat di macOS)
+python3 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install -r requirements.txt psutil
+
+# 4. (Opsional) Install Chromium untuk tool browser_*
+./.venv/bin/python -m playwright install chromium
+
+# 5. Salin konfigurasi awal
+cp config.example.json config.json
+```
+
+**Menjalankan di macOS:**
+```bash
+# Terminal 1 — MCP Server (HTTP)
+./.venv/bin/python server.py 8767 127.0.0.1
+
+# Terminal 2 — Admin Dashboard
+./.venv/bin/python admin.py 8768
+```
+
+*(Untuk autostart di macOS, Anda bisa menambahkan LaunchAgent plist di `~/Library/LaunchAgents/`.)*
+
+---
+
+### 3. Windows 10 / 11
+
+Pastikan **Python 3.11 – 3.14** (centang *"Add Python to PATH"*) dan **Git** sudah terpasang. Buka **PowerShell**:
+
+```powershell
+# 1. Clone repository
+git clone https://github.com/jurusmonyetngemil-bit/ai-cee-agent.git
+cd ai-cee-agent
+
+# 2. Buat virtual environment & install dependensi
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt psutil
+
+# 3. (Opsional) Install Chromium untuk tool browser_*
+.\.venv\Scripts\python.exe -m playwright install chromium
+
+# 4. Salin konfigurasi awal
+Copy-Item config.example.json config.json
+```
+
+**Menjalankan di Windows:**
+```powershell
+# Terminal 1 — MCP Server (HTTP)
+.\.venv\Scripts\python.exe server.py 8767 127.0.0.1
+
+# Terminal 2 — Admin Dashboard
+.\.venv\Scripts\python.exe admin.py 8768
+```
+
+*(Untuk mode `stdio` di Windows, gunakan `.\.venv\Scripts\python.exe server.py --stdio`.)*
+
+---
+
+### 4. OpenBSD
+
+OpenBSD didukung secara native menggunakan `ksh`/`sh`, `sysctl`, dan `ps -axo`.
+
+```sh
+# 1. Install Python 3, pip, dan git sebagai root/doas
+doas pkg_add python3 py3-pip git
+
+# 2. Clone repository
+git clone https://github.com/jurusmonyetngemil-bit/ai-cee-agent.git
+cd ai-cee-agent
+
+# 3. Buat virtual environment & install dependensi inti (tanpa playwright jika tidak tersedia wheel OpenBSD)
+python3 -m venv .venv
+./.venv/bin/python -m pip install --upgrade pip
+./.venv/bin/python -m pip install "mcp>=1.9,<2" "uvicorn>=0.30,<1" "starlette>=0.37,<1" "sse-starlette>=2,<4" "pillow>=10,<13"
+
+# 4. Salin konfigurasi awal
+cp config.example.json config.json
+
+# 5. Jalankan MCP Server & Admin Dashboard
+./.venv/bin/python server.py 8767 127.0.0.1 &
+./.venv/bin/python admin.py 8768 &
+```
+
+> **Catatan OpenBSD:** Semua tool inti (shell, file, git, proses, background job, memori, dashboard, security guardrails) berjalan penuh di OpenBSD. Hanya tool `browser_*` (Playwright) yang bersifat opsional karena Playwright tidak menyediakan binary resmi untuk OpenBSD.
+
+---
+
+## Ekspos ke Internet (HTTPS) untuk Koneksi Remote
+
+Jika ingin menghubungkan ke **Gemini Web** atau klien MCP dari jaringan lain, ekspos port `8767` melalui HTTPS:
+
+### Opsi A: Cloudflare Tunnel (`cloudflared`) — Direkomendasikan
+
+Tambahkan ke konfigurasi `cloudflared`:
+```yaml
+ingress:
+  - hostname: mcp.domainanda.com
+    service: http://127.0.0.1:8767
+  - hostname: dashboard.domainanda.com
+    service: http://127.0.0.1:8768
+  - service: http_status:404
+```
+
+URL MCP publik Anda menjadi:
+```text
+https://mcp.domainanda.com/<ISI_SECRET_TOKEN>/mcp
+```
+
+### Opsi B: Tailscale Funnel
+
+```bash
+tailscale funnel --bg 8767
+```
+
+URL MCP publik Anda:
+```text
+https://<nama-host>.<tailnet>.ts.net/<ISI_SECRET_TOKEN>/mcp
+```
+
+> **Catatan Token:** File `secret-token.txt` dan `admin-token.txt` otomatis dibuat saat pertama kali server dijalankan. Token diterima melalui prefix path `/<TOKEN>/mcp`, header `Authorization: Bearer <TOKEN>`, atau query `?token=<TOKEN>`.
+
+---
+
+## Tatacara Koneksi ke Claude, Gemini, & Klien MCP Lainnya
+
+### 1. Claude Desktop (macOS / Windows / Linux)
+
+Edit file konfigurasi Claude Desktop:
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
+
+Tambahkan konfigurasi `stdio`:
+```json
+{
+  "mcpServers": {
+    "ai-cee-agent": {
+      "command": "/path/to/ai-cee-agent/.venv/bin/python",
+      "args": ["/path/to/ai-cee-agent/server.py", "--stdio"]
+    }
+  }
+}
+```
+*(Di Windows, ganti path Python menjadi `C:\\path\\to\\ai-cee-agent\\.venv\\Scripts\\python.exe` dan `server.py` dengan path lengkap.)*  
+Restart **Claude Desktop** — 30 tool AI-cee Agent langsung muncul di daftar MCP tools.
+
+### 2. Claude Code CLI
+
+**Mode Lokal (`stdio`):**
+```bash
+claude mcp add ai-cee-agent -- \
+  /path/to/ai-cee-agent/.venv/bin/python \
+  /path/to/ai-cee-agent/server.py --stdio
+```
+
+**Mode Remote (HTTP):**
+```bash
+claude mcp add --transport http ai-cee-agent \
+  "https://mcp.domainanda.com/<SECRET_TOKEN>/mcp"
+```
+
+### 3. Gemini Web (`gemini.google.com`)
+
+1. Buka [gemini.google.com](https://gemini.google.com).
+2. Buka **Settings** → **Connected Apps** → **Custom apps** → **Add a custom app**.
+3. Masukkan URL MCP publik Anda:
+   ```text
+   https://mcp.domainanda.com/<SECRET_TOKEN>/mcp
+   ```
+4. Simpan dan setujui koneksi. Gemini Web kini bisa menggunakan seluruh tool yang diizinkan.
+
+### 4. Gemini CLI (`~/.gemini/settings.json`)
+
+```json
+{
+  "mcpServers": {
+    "ai-cee-agent": {
+      "command": "/path/to/ai-cee-agent/.venv/bin/python",
+      "args": ["/path/to/ai-cee-agent/server.py", "--stdio"]
+    }
+  }
+}
+```
+Atau mode remote HTTP:
+```json
+{
+  "mcpServers": {
+    "ai-cee-agent": {
+      "httpUrl": "https://mcp.domainanda.com/<SECRET_TOKEN>/mcp"
+    }
+  }
+}
+```
+
+### 5. Command Code (`cmd`)
+
+```bash
+cmd mcp add --scope user aicee -- \
+  /path/to/ai-cee-agent/.venv/bin/python \
+  /path/to/ai-cee-agent/server.py --stdio
+```
+
+### 6. Cursor / Windsurf / Cline / OpenCode / Klien MCP Lain
+
+Sebagian besar klien MCP menggunakan format standar `mcpServers`:
+
+- **Local (`stdio`):**
+  ```json
+  {
+    "mcpServers": {
+      "ai-cee-agent": {
+        "command": "/path/to/ai-cee-agent/.venv/bin/python",
+        "args": ["/path/to/ai-cee-agent/server.py", "--stdio"]
+      }
+    }
+  }
+  ```
+- **Remote (Streamable HTTP / SSE):**
+  ```json
+  {
+    "mcpServers": {
+      "ai-cee-agent": {
+        "url": "https://mcp.domainanda.com/<SECRET_TOKEN>/mcp"
+      }
+    }
+  }
+  ```
+
+---
+
+## Tatacara Penggunaan Admin Dashboard & Keamanan
+
+1. **Buka Dashboard**: Akses `http://127.0.0.1:8768` di browser Anda.
+2. **Login**: Masukkan token dari file `admin-token.txt`.
+3. **Aktifkan 2FA (TOTP)**: Sangat disarankan jika dashboard diakses lewat internet.
+4. **Access Scope**:
+   - `full`: akses penuh (tetap tunduk pada denylist).
+   - `project`: hanya boleh mengakses folder yang didaftarkan di `allowed_projects`.
+   - `app`: hanya boleh membuka aplikasi tertentu.
+   - `combined`: gabungan aturan proyek & aplikasi.
+5. **Per-Tool Policy**:
+   - `allow`: langsung jalan.
+   - `ask`: dijeda & muncul di tab **Approvals** untuk 1-klik Approve/Deny.
+   - `deny`: diblokir dan disembunyikan dari AI client.
+6. **Undo & Audit Log**:
+   - Setiap perubahan file otomatis tersimpan snapshot-nya di `undo/` (bisa restore 1-klik beserta diff).
+   - Riwayat semua aksi tercatat di `logs/actions.log`.
+7. **Rotasi Token**:
+   - Hapus `secret-token.txt` atau `admin-token.txt`, lalu restart service — token baru akan otomatis digenerate.
+
+---
+
+## Daftar Lengkap 30 Built-in MCP Tools
+
+| Kategori | Tools |
+|---|---|
+| **Shell & Sistem** | `run_command`, `get_system_info`, `list_processes`, `kill_process`, `open_application` |
+| **File & Gambar** | `read_file`, `write_file`, `edit_file`, `list_directory`, `search_files`, `delete_path`, `move_path`, `read_image` |
+| **Background Jobs** | `start_job`, `get_job_output`, `list_jobs`, `stop_job` |
+| **Git** | `git_status`, `git_diff`, `git_branch`, `git_commit` |
+| **Browser (Playwright)** | `browser_open`, `browser_click`, `browser_type`, `browser_read`, `browser_screenshot`, `browser_close` |
+| **Produktivitas & Memori** | `notify_user` (ntfy opsional), `memory_read`, `memory_write` |
+
+---
+
+## Verifikasi & Smoke Test
+
+Jalankan smoke test untuk memastikan seluruh tool dan security guardrails bekerja dengan baik:
+
+```bash
+./.venv/bin/python tests/test_linux_smoke.py
+```
+
+---
+
+## Troubleshooting
+
+- **Error `FastMCP` / `mcp` version mismatch**: Pastikan memakai `.venv` dengan `mcp>=1.9,<2` (jangan upgrade ke `mcp 2.x`).
+- **401 Unauthorized pada `/mcp`**: Pastikan token di URL/header cocok persis dengan `secret-token.txt` tanpa spasi/newline.
+- **Playwright gagal meluncurkan browser**: Jalankan `./.venv/bin/python -m playwright install --with-deps chromium` (Linux) atau `playwright install chromium` (macOS/Windows).
+- **Metrik CPU/RAM 0% di macOS/OpenBSD**: Install paket opsional `pip install psutil` di dalam `.venv`.
+
+---
+
+## Peringatan Keamanan
+
+Baca [SECURITY.md](SECURITY.md) sebelum mengekspos endpoint ke internet. **Jangan pernah commit** file rahasia berikut:
+- `secret-token.txt`, `admin-token.txt`, `admin-totp.txt`, `dashboard-token.txt`, `.dashboard-secret`
+- `public-url.txt`, `config.json`, `mcp_servers.json`
+
+## Lisensi
+
+MIT — lihat [LICENSE](LICENSE).

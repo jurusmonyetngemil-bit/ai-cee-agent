@@ -98,7 +98,31 @@ MAX_OUTPUT_CHARS = 50_000
 COMMAND_TIMEOUT_DEFAULT = 120
 COMMAND_TIMEOUT_MAX = 900
 
-SHELL_CHOICES = Literal["bash", "sh"]
+SHELL_CHOICES = Literal["auto", "bash", "sh", "zsh", "ksh", "powershell", "cmd"]
+
+
+def _resolve_shell_argv(shell: str, command: str) -> list[str]:
+    """Resolve shell executable across Linux, macOS, Windows, and OpenBSD."""
+    if shell == "powershell":
+        exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        return [exe, "-NoProfile", "-Command", command]
+    if shell == "cmd":
+        return ["cmd.exe", "/c", command]
+    if shell == "auto" or (shell == "bash" and not shutil.which("bash")):
+        if os.name == "nt":
+            exe = shutil.which("pwsh") or shutil.which("powershell")
+            if exe:
+                return [exe, "-NoProfile", "-Command", command]
+            return ["cmd.exe", "/c", command]
+        if sys.platform == "darwin":
+            exe = shutil.which("zsh") or shutil.which("bash") or "/bin/sh"
+            return [exe, "-c", command]
+        if sys.platform.startswith("openbsd"):
+            exe = shutil.which("ksh") or shutil.which("bash") or "/bin/sh"
+            return [exe, "-c", command]
+        exe = shutil.which("bash") or "/bin/sh"
+        return [exe, "-c", command]
+    return [shell, "-c", command]
 
 # --------------------------------------------------------------------------
 # MCP server
@@ -258,15 +282,15 @@ def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
 )
 def run_command(
     command: str,
-    shell: SHELL_CHOICES = "bash",
+    shell: SHELL_CHOICES = "auto",
     timeout: int = COMMAND_TIMEOUT_DEFAULT,
     cwd: str | None = None,
 ) -> str:
-    """Execute a shell command on this server and return stdout, stderr and exit code.
+    """Execute a shell command on this host (Linux, macOS, Windows, OpenBSD) and return stdout, stderr and exit code.
 
     Args:
         command: The command line to run.
-        shell: "bash" (default) or "sh".
+        shell: "auto" (default), "bash", "sh", "zsh", "ksh", "powershell", or "cmd".
         timeout: Seconds to wait before killing the process (max 900).
         cwd: Optional working directory.
     """
@@ -277,10 +301,7 @@ def run_command(
 
     _log("run_command", f"shell={shell} cwd={workdir} cmd={command!r}")
 
-    if shell == "sh":
-        argv = ["sh", "-c", command]
-    else:
-        argv = ["bash", "-c", command]
+    argv = _resolve_shell_argv(shell, command)
 
     started = time.time()
     try:
@@ -315,25 +336,62 @@ def run_command(
 
 @mcp.tool(annotations=RO, structured_output=False)
 def get_system_info() -> str:
-    """Get OS, CPU, RAM and disk information about this server."""
+    """Get OS, CPU, RAM and disk information about this host (Linux, macOS, Windows, OpenBSD)."""
     import platform
 
     total_gb = free_gb = None
-    try:
-        mem_total = mem_free = 0
-        with open("/proc/meminfo", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("MemTotal:"):
-                    mem_total = int(line.split()[1])
-                elif line.startswith("MemAvailable:"):
-                    mem_free = int(line.split()[1])
-        total_gb = mem_total / 1024**2
-        free_gb = mem_free / 1024**2
-    except OSError:
-        pass
+    if Path("/proc/meminfo").exists():
+        try:
+            mem_total = mem_free = 0
+            with open("/proc/meminfo", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("MemTotal:"):
+                        mem_total = int(line.split()[1])
+                    elif line.startswith("MemAvailable:"):
+                        mem_free = int(line.split()[1])
+            if mem_total:
+                total_gb = mem_total / 1024**2
+                free_gb = mem_free / 1024**2
+        except OSError:
+            pass
+    elif os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemStat(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MemStat()
+            ms.dwLength = ctypes.sizeof(_MemStat)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                total_gb = ms.ullTotalPhys / 1024**3
+                free_gb = ms.ullAvailPhys / 1024**3
+        except Exception:
+            pass
+    elif sys.platform == "darwin" or sys.platform.startswith("openbsd"):
+        try:
+            key = "hw.memsize" if sys.platform == "darwin" else "hw.physmem"
+            raw = subprocess.check_output(["sysctl", "-n", key], text=True, timeout=3).strip()
+            total_gb = int(raw) / 1024**3
+            if sys.platform.startswith("openbsd"):
+                raw_u = subprocess.check_output(["sysctl", "-n", "hw.usermem"], text=True, timeout=3).strip()
+                free_gb = int(raw_u) / 1024**3
+        except Exception:
+            pass
 
     try:
-        disk = shutil.disk_usage("/")
+        disk_root = Path.home().anchor or "/"
+        disk = shutil.disk_usage(disk_root)
         disk_s = f"{disk.total / 1024**3:.1f} GB total / {disk.free / 1024**3:.1f} GB free"
     except OSError:
         disk_s = "n/a"
@@ -341,7 +399,7 @@ def get_system_info() -> str:
     try:
         load1, load5, load15 = os.getloadavg()
         load_s = f"{load1:.2f} / {load5:.2f} / {load15:.2f}"
-    except OSError:
+    except (OSError, AttributeError):
         load_s = "n/a"
 
     try:
@@ -349,11 +407,20 @@ def get_system_info() -> str:
 
         cpu_pct = psutil.cpu_percent(interval=0.2)
         procs = len(psutil.pids())
+        if total_gb is None or free_gb is None:
+            vm = psutil.virtual_memory()
+            total_gb = vm.total / 1024**3
+            free_gb = vm.available / 1024**3
     except Exception:
         cpu_pct = "n/a"
         procs = "n/a"
 
-    ram_s = f"{total_gb:.1f} GB total / {free_gb:.1f} GB free" if total_gb else "n/a"
+    ram_s = (
+        f"{total_gb:.1f} GB total / {free_gb:.1f} GB free"
+        if (total_gb is not None and free_gb is not None)
+        else (f"{total_gb:.1f} GB total" if total_gb is not None else "n/a")
+    )
+    user = os.environ.get("USER") or os.environ.get("USERNAME") or "?"
     return (
         f"hostname: {platform.node()}\n"
         f"os: {platform.platform()}\n"
@@ -362,7 +429,7 @@ def get_system_info() -> str:
         f"load_avg (1/5/15m): {load_s}\n"
         f"ram: {ram_s}\n"
         f"disk_root: {disk_s}\n"
-        f"user: {os.environ.get('USER', '?')}\n"
+        f"user: {user}\n"
         f"processes: {procs}\n"
         f"now: {datetime.now().isoformat(timespec='seconds')}"
     )
@@ -370,17 +437,43 @@ def get_system_info() -> str:
 
 @mcp.tool(annotations=RO, structured_output=False)
 def list_processes(name_filter: str = "") -> str:
-    """List running processes (ps-style), optionally filtered by a case-insensitive name fragment."""
-    out = subprocess.run(
-        ["ps", "-eo", "pid,user,etime,pcpu,comm,args"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    ).stdout
-    rows = []
+    """List running processes across Linux, macOS, Windows, and OpenBSD."""
     needle = name_filter.lower().strip()
-    for line in out.splitlines()[1:]:
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["tasklist", "/FO", "TABLE"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        lines = proc.stdout.splitlines()
+        header = lines[0] if lines else "Image Name                     PID Session Name"
+        rows = [ln for ln in lines[2:] if ln.strip() and (not needle or needle in ln.lower())]
+        if not rows:
+            return "No matching processes."
+        return "\n".join([header, *rows[:200]]) + f"\n[total shown: {len(rows)}]"
+
+    if sys.platform.startswith("openbsd"):
+        cmd = ["ps", "-axo", "pid,user,pcpu,comm,args"]
+        header = "  PID USER     %CPU COMMAND ARGS"
+    else:
+        cmd = ["ps", "-eo", "pid,user,etime,pcpu,comm,args"]
+        header = "  PID USER     ELAPSED %CPU COMMAND ARGS"
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        proc = subprocess.run(
+            ["ps", "-axo", "pid,user,pcpu,comm,args"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        header = "  PID USER     %CPU COMMAND ARGS"
+
+    rows = []
+    for line in proc.stdout.splitlines()[1:]:
         if not line.strip():
             continue
         if needle and needle not in line.lower():
@@ -388,7 +481,7 @@ def list_processes(name_filter: str = "") -> str:
         rows.append(line)
     if not rows:
         return "No matching processes."
-    return "\n".join(["  PID USER     ELAPSED %CPU COMMAND ARGS", *rows[:200]]) + f"\n[total shown: {len(rows)}]"
+    return "\n".join([header, *rows[:200]]) + f"\n[total shown: {len(rows)}]"
 
 
 @mcp.tool(
@@ -396,8 +489,16 @@ def list_processes(name_filter: str = "") -> str:
     structured_output=False,
 )
 def kill_process(pid: int, force: bool = True) -> str:
-    """Terminate a running process by PID."""
+    """Terminate a running process by PID (cross-platform)."""
     _log("kill_process", f"pid={pid} force={force}")
+    if os.name == "nt":
+        cmd = ["taskkill", "/PID", str(int(pid)), "/T"]
+        if force:
+            cmd.append("/F")
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode != 0:
+            return f"ERROR: {(res.stderr or res.stdout).strip()}"
+        return f"OK: terminated pid={pid}"
     try:
         if force:
             os.kill(int(pid), 9)
@@ -417,7 +518,7 @@ def kill_process(pid: int, force: bool = True) -> str:
     structured_output=False,
 )
 def open_application(target: str, arguments: str = "") -> str:
-    """Launch a program or open a URL/file with the default handler.
+    """Launch a program or open a URL/file with the default handler (Linux, macOS, Windows, OpenBSD).
 
     Args:
         target: Executable name/path, or URL / document / folder.
@@ -425,8 +526,12 @@ def open_application(target: str, arguments: str = "") -> str:
     """
     _log("open_application", f"target={target!r} args={arguments!r}")
     try:
+        if os.name == "nt" and not arguments and ("://" in target or Path(target).exists()):
+            os.startfile(target)  # type: ignore[attr-defined]
+            return f"launched via startfile: {target}"
         if "://" in target:
-            argv = ["xdg-open", target]
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            argv = [opener, target]
         elif arguments:
             argv = [target, *shlex.split(arguments)]
         else:

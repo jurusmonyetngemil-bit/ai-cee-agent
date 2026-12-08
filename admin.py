@@ -243,52 +243,107 @@ def _require_auth(request: Request, *, mutating: bool = False) -> JSONResponse |
 
 
 # ---------------------------------------------------------------------------
-# System metrics (Linux /proc — zero extra dependencies)
+# System metrics (Linux /proc, macOS/OpenBSD sysctl, Windows Win32, or psutil)
 # ---------------------------------------------------------------------------
 
 
 def _cpu_percent() -> float:
     global _LAST_CPU_TIMES
+    if Path("/proc/stat").exists():
+        try:
+            first = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0]
+            parts = [int(x) for x in first.split()[1:]]
+            idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+            total = sum(parts)
+            cur = (idle, total)
+            prev = _LAST_CPU_TIMES
+            _LAST_CPU_TIMES = cur
+            if prev is None:
+                return 0.0
+            d_idle = cur[0] - prev[0]
+            d_total = cur[1] - prev[1]
+            if d_total <= 0:
+                return 0.0
+            busy = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
+            return round(busy, 1)
+        except Exception:
+            pass
     try:
-        first = Path("/proc/stat").read_text(encoding="utf-8").splitlines()[0]
-        parts = [int(x) for x in first.split()[1:]]
-        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
-        total = sum(parts)
+        import psutil  # type: ignore
+
+        return round(float(psutil.cpu_percent(interval=None)), 1)
     except Exception:
         return 0.0
-    cur = (idle, total)
-    prev = _LAST_CPU_TIMES
-    _LAST_CPU_TIMES = cur
-    if prev is None:
-        return 0.0
-    d_idle = cur[0] - prev[0]
-    d_total = cur[1] - prev[1]
-    if d_total <= 0:
-        return 0.0
-    busy = max(0.0, min(100.0, (1.0 - d_idle / d_total) * 100.0))
-    return round(busy, 1)
 
 
 def _collect_system_sample() -> dict[str, Any]:
     mem_total_kb = 0
     mem_avail_kb = 0
-    try:
-        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
-            if line.startswith("MemTotal:"):
-                mem_total_kb = int(line.split()[1])
-            elif line.startswith("MemAvailable:"):
-                mem_avail_kb = int(line.split()[1])
-            if mem_total_kb and mem_avail_kb:
-                break
-    except Exception:
-        pass
+    if Path("/proc/meminfo").exists():
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total_kb = int(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    mem_avail_kb = int(line.split()[1])
+                if mem_total_kb and mem_avail_kb:
+                    break
+        except Exception:
+            pass
+    elif os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemStat(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MemStat()
+            ms.dwLength = ctypes.sizeof(_MemStat)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                mem_total_kb = int(ms.ullTotalPhys // 1024)
+                mem_avail_kb = int(ms.ullAvailPhys // 1024)
+        except Exception:
+            pass
+    else:
+        try:
+            import psutil  # type: ignore
+
+            vm = psutil.virtual_memory()
+            mem_total_kb = int(vm.total // 1024)
+            mem_avail_kb = int(vm.available // 1024)
+        except Exception:
+            if sys.platform == "darwin" or sys.platform.startswith("openbsd"):
+                try:
+                    key = "hw.memsize" if sys.platform == "darwin" else "hw.physmem"
+                    raw = subprocess.check_output(["sysctl", "-n", key], text=True, timeout=2).strip()
+                    mem_total_kb = int(raw) // 1024
+                except Exception:
+                    pass
 
     ram_total_gb = round(mem_total_kb / (1024 * 1024), 2)
     ram_free_gb = round(mem_avail_kb / (1024 * 1024), 2)
     ram_used_pct = round(((mem_total_kb - mem_avail_kb) / mem_total_kb) * 100, 1) if mem_total_kb else 0.0
 
     disks: dict[str, dict[str, Any]] = {}
-    for label, mount in (("Root /", "/"), ("Home", "/home"), ("Data", "/var")):
+    if os.name == "nt":
+        root_drive = Path.home().anchor or "C:\\"
+        mount_list = ((f"Drive {root_drive}", root_drive),)
+    elif sys.platform == "darwin":
+        mount_list = (("Root /", "/"), ("Users", "/Users"))
+    else:
+        mount_list = (("Root /", "/"), ("Home", "/home"), ("Data", "/var"))
+
+    for label, mount in mount_list:
         if os.path.exists(mount):
             try:
                 du = shutil.disk_usage(mount)
